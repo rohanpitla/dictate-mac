@@ -19,7 +19,7 @@ run entirely on-device. So I built my own.
 - **macOS on Apple Silicon.** Transcription runs on [MLX](https://github.com/ml-explore/mlx),
   Apple's on-device ML framework — this will not run on Intel Macs or Linux.
 - [Ollama](https://ollama.com) installed and running, for the local cleanup pass.
-- Python 3.13.
+- Python 3.13 (the setup below installs it for you with `uv`).
 
 ## What it does
 
@@ -69,8 +69,8 @@ M3, M4** or newer. Intel Macs can't run it. You need about 5 GB of free disk.
 # Homebrew, the Mac package manager (skip if `brew --version` works)
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 
-# Python 3.13 and Ollama (runs the small cleanup AI on your Mac)
-brew install python@3.13 ollama
+# uv (installs Python for you) and Ollama (runs the small cleanup AI)
+brew install uv ollama
 brew services start ollama          # keeps Ollama running in the background
 ```
 
@@ -78,8 +78,8 @@ brew services start ollama          # keeps Ollama running in the background
 
 ```bash
 git clone https://github.com/rohanpitla/dictate-mac.git && cd dictate-mac
-python3.13 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+uv venv --python 3.13               # downloads Python 3.13 if needed
+uv pip install --python .venv -r requirements.txt
 ollama pull qwen2.5:3b              # the cleanup model, ~2 GB
 ```
 
@@ -103,7 +103,7 @@ The menu bar icon shows 🎤 ready, 🔴 recording, ⏳ working.
 `cd dictate-mac && .venv/bin/python -m dictate`.
 
 **Update to the latest version:**
-`cd dictate-mac && git pull && .venv/bin/pip install -r requirements.txt`
+`cd dictate-mac && git pull && uv pip install --python .venv -r requirements.txt`
 
 **Uninstall:** delete the `dictate-mac` folder, then optionally run
 `ollama rm qwen2.5:3b` and
