@@ -167,8 +167,15 @@ class Brain:
         lines = [line for line in lines if line.strip()]
         return "\n".join(lines).strip() or None
 
-    def what_to_say(self, summary: str, transcript: str, notes: str = "") -> str:
+    def what_to_say(self, summary: str, transcript: str, notes: str = "",
+                    avoid: tuple[str, ...] = ()) -> str:
+        """`avoid`: suggestions already shown for this moment. Each tap
+        should give a genuinely different option, not the same one reworded."""
+        last = "\n".join(transcript.strip().splitlines()[-3:])
         task = (
+            f"The last thing said was:\n<latest>\n{last}\n</latest>\n"
+            "Respond to that first: it is what the conversation is about right "
+            "now. Use older parts of the transcript only for context.\n"
             f"{self._name} wants to speak next. Reply in exactly this form:\n"
             "Context: <where the conversation is right now, one line under "
             "20 words>\n"
@@ -179,6 +186,14 @@ class Brain:
             f"If a question to {self._name} is still unanswered, answer that "
             f"first. Never invent a fact about {self._name} that is not in the "
             "transcript or notes.")
+        if avoid:
+            shown = "\n".join(f"- {a}" for a in avoid[-3:])
+            task += (
+                "\n<already_suggested>\n" + shown + "\n</already_suggested>\n"
+                f"{self._name} wants a DIFFERENT option: make a different point "
+                "or take a different approach (for example a question back to "
+                "them, a concrete example, or a different fact from the notes). "
+                "Do not repeat or reword the suggestions above.")
         return self._ask(self._context(summary, transcript, notes), task, 260)
 
     def check(self) -> None:

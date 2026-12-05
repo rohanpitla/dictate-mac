@@ -819,6 +819,20 @@ def _vault_checks() -> None:
     capped = brain_mod.clean_reply(long_reply)
     check("a long suggestion is cut at a full sentence, never mid-word",
           len(capped) <= brain_mod.MAX_REPLY_CHARS and capped.endswith("here."), capped[-40:])
+    asked_bodies = []
+
+    def record_post(url, json, headers, timeout, allow_redirects):
+        asked_bodies.append(json["messages"][1]["content"])
+        return fake_post(url, json, headers, timeout, allow_redirects)
+
+    again = brain_mod.Brain({"base_url": "http://localhost:11434/v1", "model": "m"},
+                            post=record_post)
+    again.what_to_say("", "Them: old topic\nThem: so what's your plan?", "",
+                      avoid=("I'd start with discovery.",))
+    check("tapping again asks for a different answer than the one shown",
+          "I'd start with discovery." in asked_bodies[-1]
+          and "DIFFERENT" in asked_bodies[-1]
+          and "<latest>" in asked_bodies[-1] and "so what's your plan?" in asked_bodies[-1])
     remote = brain_mod.Brain({"base_url": "https://api.deepseek.com", "model": "x"},
                              key_getter=lambda: None, post=fake_post)
     check("a cloud provider still needs a key", remote.problem() is not None)

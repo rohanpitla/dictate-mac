@@ -89,6 +89,8 @@ class MeetingSession:
             self._turn_pending = False
             self._transcribing = False
             self._asking = False
+            self._ask_again = False
+            self._shown_for: tuple[str, list[str]] = ("", [])
             self._suggestions: list[tuple[float, str, str]] = []
             self._answered_line = ""  # last 'Them' line a suggestion covered
             self._restarts = 0
@@ -299,9 +301,16 @@ class MeetingSession:
                         self._answered_line = last_them
                 elif kind == "ask":
                     asked_line = self._last_them_line()
-                    result = self._brain.what_to_say(self.summary, recent, self._notes_for(recent))
+                    line, shown = self._shown_for
+                    if line != asked_line:
+                        shown = []  # a new moment: start fresh
+                    result = self._brain.what_to_say(
+                        self.summary, recent, self._notes_for(recent),
+                        avoid=tuple(shown))
                     if run is self._run:
                         self.say = result
+                        say_part = result.split("Say:", 1)[-1].strip()
+                        self._shown_for = (asked_line, (shown + [say_part])[-3:])
                         self._suggestions.append((time.time(), "you asked", result))
                         self._answered_line = asked_line
                 self.note = ""
@@ -316,6 +325,9 @@ class MeetingSession:
             finally:
                 if kind == "ask":
                     self._asking = False
+                    if self._ask_again and run is self._run:
+                        self._ask_again = False
+                        self._think("ask")
             if run is self._run:
                 self._render()
 
@@ -380,7 +392,8 @@ class MeetingSession:
         if not self.active:
             return
         if self._asking:
-            return  # one answer at a time: extra taps would make the panel churn
+            self._ask_again = True  # each tap gets its own answer, in turn
+            return
         if self._brain_problem:
             self.note = f"Suggestions are off: {self._brain_problem}"
             self._render()
@@ -399,7 +412,7 @@ class MeetingSession:
             if getattr(self, "_hotkey", None) is not None:
                 from dictate.hotkey import HOTKEY_LABELS
                 key = HOTKEY_LABELS.get(self._cfg.get("suggest_hotkey", ""), "the hotkey")
-                status += f" · tap {key} for what to say"
+                status += f" · tap {key} for an answer, again for another"
         elif not self.note:
             status += "\nChecking the suggestion service…"
         if self._dropped:
@@ -446,6 +459,7 @@ class MeetingSession:
         self.transcript.wipe()
         self.summary = self.say = self.note = self._notes = ""
         self._suggestions = []
+        self._shown_for = ("", [])
         # buffered audio goes too: queued utterances and partial chunks
         self._jobs = queue.Queue()
         self._thoughts = queue.Queue()
