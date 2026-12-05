@@ -58,24 +58,60 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and the reasoning
 behind the trickier parts (the cleanup prompt, guardrails, reliability
 fixes).
 
-## Setup
+## Setup (about 10 minutes)
+
+**Check first:** Apple menu → About This Mac → Chip must say **Apple M1, M2,
+M3, M4** or newer. Intel Macs can't run it. You need about 5 GB of free disk.
+
+**1. Install the tools** (skip any you already have). Open the Terminal app:
+
+```bash
+# Homebrew, the Mac package manager (skip if `brew --version` works)
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+
+# Python 3.13 and Ollama (runs the small cleanup AI on your Mac)
+brew install python@3.13 ollama
+brew services start ollama          # keeps Ollama running in the background
+```
+
+**2. Download and set up Dictate:**
 
 ```bash
 git clone https://github.com/rohanpitla/dictate-mac.git && cd dictate-mac
-
-# from the project root:
 python3.13 -m venv .venv
 .venv/bin/pip install -r requirements.txt
+ollama pull qwen2.5:3b              # the cleanup model, ~2 GB
+```
 
-# pull the cleanup model
-ollama pull qwen2.5:3b
+**3. Run it:**
 
-# run it
+```bash
 .venv/bin/python -m dictate
 ```
 
-On first launch, macOS will ask for three permissions — grant all of them
-to your terminal (or the packaged app, once you set up launch-at-login):
+The first start downloads the speech model (~1.5 GB, one time only), so give
+it a few minutes. A microphone icon appears in the menu bar when it's ready.
+Keep the Terminal window open while you use it (you can minimize it).
+
+**4. Fix the Fn key:** System Settings → Keyboard → "Press 🌐 key to" →
+**Do Nothing**, so tapping Fn doesn't open the emoji picker.
+
+**Use it:** click into any text box, tap **Fn**, speak, tap **Fn** again.
+The menu bar icon shows 🎤 ready, 🔴 recording, ⏳ working.
+
+**Next time:** open Terminal and run
+`cd dictate-mac && .venv/bin/python -m dictate`.
+
+**Update to the latest version:**
+`cd dictate-mac && git pull && .venv/bin/pip install -r requirements.txt`
+
+**Uninstall:** delete the `dictate-mac` folder, then optionally run
+`ollama rm qwen2.5:3b` and
+`rm -rf ~/.cache/huggingface/hub/models--mlx-community--whisper-large-v3-turbo ~/Library/Application\ Support/Dictate ~/Library/Logs/Dictate`.
+Your dictation history is inside the `dictate-mac` folder, so it goes with it.
+
+**Permissions:** on first launch, macOS will ask for three permissions. Grant
+all of them to **Terminal**, then quit and reopen Terminal and run Dictate again:
 
 | Permission | Where | Needed for |
 |---|---|---|
@@ -104,8 +140,8 @@ beyond the menu bar.
 ## Meeting Mode (experimental, off by default)
 
 A private live assistant for calls (Google Meet, Zoom, Teams, anything your
-Mac plays). It has passed its automated tests but has not been used in real
-calls yet. To try it, create `config.local.toml` next to `config.toml` containing
+Mac plays). It has been used in a handful of real calls and is still
+experimental. To try it, create `config.local.toml` next to `config.toml` containing
 `[meeting]` and `enabled = true` (that file stays on your Mac), restart Dictate, then menu bar > **Start Meeting Mode…**
 
 - **Live transcript** of you ("You") and everyone else ("Them"). No bot joins the call.
@@ -131,16 +167,25 @@ calls yet. To try it, create `config.local.toml` next to `config.toml` containin
    `model` for your provider (any OpenAI-compatible API).
 4. Menu bar > **Set Meeting API Key…** and paste your own key.
    Without a key you still get the live transcript, with no suggestions.
-5. Optional: put your agenda and facts in `meeting_notes.md` next to
-   `config.toml`; they are used to make suggestions specific.
+5. Optional but recommended: menu bar > **Open Meeting Vault** and add your
+   prep notes as `.md` or `.txt` files (one topic per paragraph). For each
+   suggestion, only the paragraphs matching the conversation are used, and
+   once it's clear which meeting you're in, only that meeting's file.
+   A file named `always….md` is used every time (keep it short: who you
+   are). A section whose heading says "private" or "not to say out loud" is
+   never used.
+6. Optional: run suggestions on your Mac instead of a cloud provider, with
+   Ollama: set `base_url = "http://localhost:11434/v1"`, a `model` you've
+   pulled (e.g. `qwen2.5:7b`), and `request_extra = {}`. No key needed.
 
 ### Privacy and security
 
 - **Audio never leaves your Mac** and is never written to disk in Meeting Mode.
 - **The transcript lives in memory** and is erased when you stop. It is saved
   only if you set `save_transcript = true` (private to your account, last 10 kept).
-- **Only transcript text and your notes are sent**, to the one HTTPS endpoint
-  in `base_url`, and only if a key is saved. Plain `http://` is refused.
+- **Only transcript text and the matching notes are sent**, to the one HTTPS
+  endpoint in `base_url`, and only if a key is saved. Plain `http://` is
+  refused, except to a model on your own Mac (`localhost`).
 - **The API key is stored in the macOS Keychain**, never in a file or a log.
   Use your own key; never share one.
 - **A key is tied to its provider's address** and is only ever sent there. If

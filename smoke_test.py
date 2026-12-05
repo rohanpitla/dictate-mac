@@ -576,6 +576,7 @@ def main() -> int:
 
     _mic_helper_checks()
     _meeting_checks()
+    _vault_checks()
     _app_checks()
     return _summary()
 
@@ -734,6 +735,96 @@ def _mic_helper_checks() -> None:
     finally:
         micstream.shutdown()
         micstream.BINARY, micstream._armed = real_binary, real_armed
+
+
+def _vault_checks() -> None:
+    import tempfile
+
+    from dictate.meeting import brain as brain_mod
+    from dictate.meeting.vault import Vault, ensure
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = ensure(Path(tmp) / "vault")
+        (folder / "always - about me.md").write_text(
+            "I'm Rohan, a CS student at UTD building AI automations.", encoding="utf-8")
+        (folder / "projects.md").write_text(
+            "# Dictate\nDictate runs fully on the Mac and costs nothing.\n\n"
+            "# Roofing client\nBuilt an n8n lead-reply workflow for a roofing "
+            "company; replies to new leads in under a minute.\n\n"
+            "# Pricing\nAI audit for small businesses: $300 flat.", encoding="utf-8")
+        vault = Vault(folder)
+        hit = vault.relevant("Them: what did you build for the roofing company?")
+        check("the vault finds the passage that matches the question",
+              "lead-reply" in hit and "$300" not in hit, hit)
+        check("an 'always' note is part of every answer",
+              hit.startswith("[always - about me]") and "UTD" in hit, hit)
+        check("the vault guide itself is not used as notes",
+              "Dictate Vault" not in hit)
+        (folder / "projects.md").write_text("# Pricing\nAudit: $450 flat.", encoding="utf-8")
+        check("an edited note is picked up without restarting",
+              "$450" in vault.relevant("how much do you charge for an audit pricing"))
+        check("a question nothing matches only gets the 'always' note",
+              vault.relevant("what's the weather in Paris") .count("[") == 1)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = ensure(Path(tmp) / "vault")
+        (folder / "acme call.md").write_text(
+            "# Acme call\n\n## Likely questions\n\n### Where do keys live?\n\n"
+            "In an encrypted store on my server. **[verify]**\n\n"
+            "## Honest read (for me, not to say out loud)\n\n"
+            "They need me more than I need them; hold firm on price.\n\n"
+            "### Sub-point\n\nStill private: walk away below $5,000.\n\n"
+            "## Closing\n\nThank Acme's team by name and ask about Vault roles.",
+            encoding="utf-8")
+        (folder / "zenith call.md").write_text(
+            "# Zenith call\n\nZenith wants a tutoring platform audit and SAT "
+            "pilot; Mr. Zenith prefers LinkedIn.", encoding="utf-8")
+        vault = Vault(folder)
+        everything = vault.relevant("price hold firm walk away need keys live "
+                                    "store server closing vault roles", max_chars=10000)
+        check("a 'not to say out loud' section is never used, sub-points included",
+              "hold firm" not in everything and "walk away" not in everything
+              and "Vault roles" in everything, everything)
+        check("[verify] markers are removed from notes",
+              "verify" not in everything.lower() and "encrypted store" in everything)
+        acme = "Them: Hi, welcome to the Acme call. Them: Where do your keys live? Vault?"
+        check("the notes file for the current meeting is picked from the conversation",
+              vault.focus(acme) == "acme call.md"
+              and vault.focus("Them: Hi Mr. Zenith here, about the SAT tutoring pilot")
+              == "zenith call.md" and vault.focus("Them: can you hear me?") is None)
+        only = vault.relevant("tutoring keys audit", conversation=acme, max_chars=10000)
+        check("another meeting's notes are left out once the meeting is clear",
+              "Zenith" not in only and "encrypted store" in only, only)
+
+    sent = []
+
+    def fake_post(url, json, headers, timeout, allow_redirects):
+        sent.append((url, headers))
+
+        class R:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {"choices": [{"message": {"content": "Say: hello"}}]}
+        return R()
+
+    local = brain_mod.Brain({"base_url": "http://localhost:11434/v1", "model": "qwen2.5:7b"},
+                            key_getter=lambda: None, post=fake_post)
+    check("a model on this Mac needs no API key", local.problem() is None)
+    check("a local model is asked without any key",
+          local.what_to_say("", "Them: hi") == "Say: hello"
+          and sent[-1][1] == {} and sent[-1][0].startswith("http://localhost"))
+    long_reply = "Say: " + " ".join(f"Sentence number {i} is here." for i in range(60))
+    capped = brain_mod.clean_reply(long_reply)
+    check("a long suggestion is cut at a full sentence, never mid-word",
+          len(capped) <= brain_mod.MAX_REPLY_CHARS and capped.endswith("here."), capped[-40:])
+    remote = brain_mod.Brain({"base_url": "https://api.deepseek.com", "model": "x"},
+                             key_getter=lambda: None, post=fake_post)
+    check("a cloud provider still needs a key", remote.problem() is not None)
+    check("plain http to another computer is still refused",
+          brain_mod.Brain({"base_url": "http://example.com/v1", "model": "x"}).problem()
+          is not None)
 
 
 def _meeting_checks() -> None:

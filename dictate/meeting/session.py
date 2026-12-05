@@ -24,6 +24,7 @@ from dictate import cleanup, recorder, transcriber
 from dictate.config import PROJECT_ROOT
 from dictate.meeting.brain import Brain, BrainError, log_failure
 from dictate.meeting.live import Chunker, Transcript
+from dictate.meeting.vault import Vault
 from dictate.meeting.sysaudio import SystemAudio, SystemAudioError
 
 NOTES_PATH = PROJECT_ROOT / "meeting_notes.md"
@@ -32,7 +33,8 @@ SAVE_DIR = (Path.home() / "Library" / "Application Support" / "Dictate"
 KEEP_SAVED = 10
 MAX_MEETING_S = 4 * 60 * 60     # a forgotten session stops itself
 MAX_BACKLOG = 8                 # utterances waiting for Whisper
-TURN_COOLDOWN_S = 15            # between automatic "your turn" checks
+TURN_COOLDOWN_S = 4             # between automatic "your turn" checks
+SETTLE_S = 3.5                  # max wait for speech still being transcribed
 ECHO_GATE_S = 0.5               # ignore the mic this long after speaker sound
 HELPER_RESTARTS = 3
 
@@ -84,9 +86,16 @@ class MeetingSession:
             self._started = time.monotonic()
             self._next_catch_up = self._started + self._summary_s()
             self._last_turn_check = 0.0
+            self._turn_pending = False
+            self._transcribing = False
+            self._asking = False
+            self._suggestions: list[tuple[float, str, str]] = []
+            self._answered_line = ""  # last 'Them' line a suggestion covered
             self._restarts = 0
             self._dropped = 0
             self._notes = self._read_notes()
+            vault_dir = self._cfg.get("vault") or None
+            self._vault = Vault(Path(vault_dir).expanduser() if vault_dir else None)
             self._brain_problem = self._brain.problem()
             self._brain_ready = False
             name = (self._cfg.get("your_name") or "").strip()
@@ -149,6 +158,21 @@ class MeetingSession:
         except OSError:
             return ""
 
+    def _notes_for(self, recent: str) -> str:
+        """meeting_notes.md plus the vault passages that match the last
+        stretch of the conversation (the vault is re-read if it changed)."""
+        parts = [self._notes[:1000]] if self._notes.strip() else []
+        try:
+            found = self._vault.relevant(recent[-1200:], max_chars=6000,
+                                         conversation=self.transcript.render(max_chars=6000))
+        except Exception as exc:  # a broken note must never stop the meeting
+            print(f"[meeting] vault could not be read: {type(exc).__name__}",
+                  file=sys.stderr)
+            found = ""
+        if found:
+            parts.append(found)
+        return "\n\n".join(parts)
+
     # -------------------------------------------------------------- audio --
     def _on_system_audio(self, data: bytes, run: object) -> None:
         them = self._them
@@ -187,10 +211,12 @@ class MeetingSession:
         language = self._config.get("whisper", {}).get("language") or None
         vocabulary = self._config.get("vocabulary", {})
         while run is self._run:
+            self._transcribing = False
             try:
                 speaker, audio, at = self._jobs.get(timeout=0.5)
             except queue.Empty:
                 continue
+            self._transcribing = True
             try:
                 text = self._transcribe(audio, self._model, self._prompt,
                                         language).strip()
@@ -206,11 +232,19 @@ class MeetingSession:
                 continue  # Whisper's inventions on noise, not speech
             text = cleanup.apply_vocabulary(text, vocabulary)
             self.transcript.add(speaker, text, at)
+            self._transcribing = False
             if speaker == "Them" and self._needs_answer(text):
                 now = time.monotonic()
                 if now - self._last_turn_check >= TURN_COOLDOWN_S:
                     self._last_turn_check = now
                     self._think("turn")
+                else:
+                    self._turn_pending = True  # answered once the cooldown ends
+            elif (self._turn_pending
+                  and time.monotonic() - self._last_turn_check >= TURN_COOLDOWN_S):
+                self._turn_pending = False
+                self._last_turn_check = time.monotonic()
+                self._think("turn")
             self._render()
 
     def _needs_answer(self, text: str) -> bool:
@@ -227,7 +261,21 @@ class MeetingSession:
             try:
                 kind = self._thoughts.get(timeout=0.5)
             except queue.Empty:
+                if (self._turn_pending
+                        and time.monotonic() - self._last_turn_check >= TURN_COOLDOWN_S):
+                    self._turn_pending = False
+                    self._last_turn_check = time.monotonic()
+                    self._think("turn")
                 continue
+            if kind == "catchup" and any(k in ("ask", "turn") for k in list(self._thoughts.queue)):
+                self._thoughts.put(kind)  # a suggestion is waiting: it goes first
+                continue
+            if kind == "ask":
+                self._asking = True
+                self.say = "Thinking…"
+                self._render()
+            if kind in ("ask", "turn"):
+                self._settle()
             try:
                 recent = self.transcript.render(max_chars=3000)
                 if kind == "check":
@@ -241,15 +289,21 @@ class MeetingSession:
                     if run is self._run and result:
                         self.summary, self._summarized = result, count
                 elif kind == "turn":
-                    result = self._brain.your_turn(self.summary, recent, self._notes)
+                    last_them = self._last_them_line()
+                    if last_them and last_them == self._answered_line:
+                        continue  # already answered (e.g. you tapped): keep it steady
+                    result = self._brain.your_turn(self.summary, recent, self._notes_for(recent))
                     if run is self._run and result:
                         self.say = result
+                        self._suggestions.append((time.time(), "auto", result))
+                        self._answered_line = last_them
                 elif kind == "ask":
-                    self.say = "Thinking…"
-                    self._render()
-                    result = self._brain.what_to_say(self.summary, recent, self._notes)
+                    asked_line = self._last_them_line()
+                    result = self._brain.what_to_say(self.summary, recent, self._notes_for(recent))
                     if run is self._run:
                         self.say = result
+                        self._suggestions.append((time.time(), "you asked", result))
+                        self._answered_line = asked_line
                 self.note = ""
                 self._brain_ready = True  # any answer proves the service works
             except BrainError as exc:
@@ -259,6 +313,9 @@ class MeetingSession:
                     self.say = ""
             except Exception as exc:
                 log_failure(kind, exc)
+            finally:
+                if kind == "ask":
+                    self._asking = False
             if run is self._run:
                 self._render()
 
@@ -299,10 +356,31 @@ class MeetingSession:
                 self._render()
 
     # ------------------------------------------------------------ display --
+    def _last_them_line(self) -> str:
+        for line in reversed(self.transcript.render(max_chars=3000).splitlines()):
+            if "Them:" in line:
+                return line
+        return ""
+
+    def _settle(self) -> None:
+        """Wait (briefly) until speech already heard is in the transcript, so
+        a suggestion answers the latest question, not the one before it."""
+        for chunker in (getattr(self, "_them", None), getattr(self, "_you", None)):
+            if chunker is not None:
+                chunker.request_flush()
+        deadline = time.monotonic() + SETTLE_S
+        time.sleep(0.15)  # let the audio thread hand over what it holds
+        while time.monotonic() < deadline:
+            if self._jobs.empty() and not getattr(self, "_transcribing", False):
+                return
+            time.sleep(0.05)
+
     def ask_now(self) -> None:
         """The "what should I say?" hotkey."""
         if not self.active:
             return
+        if self._asking:
+            return  # one answer at a time: extra taps would make the panel churn
         if self._brain_problem:
             self.note = f"Suggestions are off: {self._brain_problem}"
             self._render()
@@ -318,6 +396,10 @@ class MeetingSession:
             status += f"\nTranscript only — {self._brain_problem}"
         elif self._brain_ready:
             status += "\nSuggestions on"
+            if getattr(self, "_hotkey", None) is not None:
+                from dictate.hotkey import HOTKEY_LABELS
+                key = HOTKEY_LABELS.get(self._cfg.get("suggest_hotkey", ""), "the hotkey")
+                status += f" · tap {key} for what to say"
         elif not self.note:
             status += "\nChecking the suggestion service…"
         if self._dropped:
@@ -363,6 +445,7 @@ class MeetingSession:
                   f"{type(exc).__name__}", file=sys.stderr)
         self.transcript.wipe()
         self.summary = self.say = self.note = self._notes = ""
+        self._suggestions = []
         # buffered audio goes too: queued utterances and partial chunks
         self._jobs = queue.Queue()
         self._thoughts = queue.Queue()
@@ -384,6 +467,11 @@ class MeetingSession:
         body = self.transcript.render(stamps=True)
         if self.summary:
             body = f"SUMMARY\n{self.summary}\n\nTRANSCRIPT\n{body}"
+        if self._suggestions:
+            shown = "\n\n".join(
+                f"[{time.strftime('%H:%M:%S', time.localtime(at))}] ({kind})\n{text}"
+                for at, kind, text in self._suggestions)
+            body += f"\n\nSUGGESTIONS SHOWN\n{shown}"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(body + "\n")

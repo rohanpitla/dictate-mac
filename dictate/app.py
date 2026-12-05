@@ -135,6 +135,8 @@ class DictateApp(rumps.App):
         if self._config.get("meeting", {}).get("enabled", False):
             meeting_items = [
                 self._meeting_item,
+                rumps.MenuItem("Open Meeting Vault (notes for answers)",
+                               callback=self._on_open_vault),
                 rumps.MenuItem("Set Meeting API Key…",
                                callback=self._on_set_meeting_key),
                 None,
@@ -237,6 +239,18 @@ class DictateApp(rumps.App):
         # hidden panel is what tells you Meeting Mode is listening.
         self._meeting_item.title = ("Stop Meeting Mode (listening now)" if active
                                     else "Start Meeting Mode…")
+
+    def _on_open_vault(self, _sender) -> None:
+        from pathlib import Path
+
+        from dictate.meeting import vault
+        folder = self._config.get("meeting", {}).get("vault") or ""
+        try:
+            path = vault.ensure(Path(folder).expanduser() if folder else vault.DEFAULT_DIR)
+        except OSError as exc:
+            _alert(title="Meeting Vault", message=f"The folder could not be created: {exc}")
+            return
+        subprocess.Popen(["open", str(path)])
 
     def _on_set_meeting_key(self, _item) -> None:
         try:

@@ -36,6 +36,7 @@ class Chunker:
         self._silence = 0
         self._started_at = 0.0
         self.last_loud_at = 0.0  # when this stream last carried speech
+        self._flush_requested = False
 
     def feed(self, samples: np.ndarray, muted: bool = False) -> None:
         """samples: int16 mono. `muted` treats the audio as silence (used to
@@ -45,6 +46,14 @@ class Chunker:
         self._rest = data[usable:]
         for start in range(0, usable, _FRAME):
             self._frame(data[start:start + _FRAME], muted)
+        if self._flush_requested:
+            self._flush_requested = False
+            self.flush()
+
+    def request_flush(self) -> None:
+        """From any thread: send what has been said so far now, without
+        waiting for a pause (done on the audio thread at the next block)."""
+        self._flush_requested = True
 
     def _frame(self, frame: np.ndarray, muted: bool) -> None:
         rms = 0.0 if muted else float(
