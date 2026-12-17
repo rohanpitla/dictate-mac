@@ -45,30 +45,40 @@ def load() -> dict:
 
 
 def save_setting(section: str, key: str, value: str | bool) -> None:
-    """Rewrite one `key = value` line inside [section], keeping comments.
+    """Remember a menu choice in config.local.toml, never config.toml.
 
-    (tomllib is read-only, so this is a targeted text edit. Section-aware
-    because e.g. `model` exists in both [whisper] and [ollama].)
+    config.toml is tracked by git: editing it made `git pull` refuse to
+    update ("local changes would be overwritten"), so people stayed on old
+    versions without knowing. config.local.toml is untracked and wins over
+    config.toml when loading. Only the one `key = value` line inside
+    [section] is written; everything else in the file is kept.
     """
     if isinstance(value, bool):
         rendered = "true" if value else "false"  # unquoted TOML boolean
     else:
         rendered = f'"{value}"'
+    line = f"{key} = {rendered}"
     try:
-        text = CONFIG_PATH.read_text()
+        text = (LOCAL_CONFIG_PATH.read_text()
+                if LOCAL_CONFIG_PATH.exists() else "")
         # the section body runs until the next [header] or end of file
         section_re = re.compile(
-            rf"(?ms)^(\[{re.escape(section)}\].*?)(?=^\[|\Z)")
+            rf"(?ms)^(\[{re.escape(section)}\][^\n]*\n?)(.*?)(?=^\[|\Z)")
         match = section_re.search(text)
-        if not match:
-            raise ValueError(f"no [{section}] section in config.toml")
-        body = match.group(1)
-        key_re = re.compile(rf'(?m)^{re.escape(key)}\s*=.*$')
-        if not key_re.search(body):
-            raise ValueError(f"no {key!r} key in [{section}]")
-        new_body = key_re.sub(f'{key} = {rendered}', body, count=1)
-        CONFIG_PATH.write_text(text[:match.start(1)] + new_body
-                               + text[match.end(1):])
+        if match is None:
+            if text and not text.endswith("\n"):
+                text += "\n"
+            text += f"{chr(10) if text else ''}[{section}]\n{line}\n"
+        else:
+            body = match.group(2)
+            key_re = re.compile(rf"(?m)^{re.escape(key)}\s*=.*$")
+            if key_re.search(body):
+                body = key_re.sub(lambda _m: line, body, count=1)
+            else:
+                body = f"{line}\n{body}"
+            text = text[:match.start(2)] + body + text[match.end(2):]
+        tomllib.loads(text)  # never write a file that would not load
+        LOCAL_CONFIG_PATH.write_text(text)
     except (OSError, ValueError) as exc:
         print(f"[dictate] could not persist {section}.{key}: {exc}",
               file=sys.stderr)

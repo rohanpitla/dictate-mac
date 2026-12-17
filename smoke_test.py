@@ -390,14 +390,40 @@ def main() -> int:
     history.HISTORY_PATH.unlink()
     history.HISTORY_PATH = real_path
 
-    original_hotkey = cfg["general"]["hotkey"]
-    config_mod.save_setting("general", "hotkey", "f19")
-    changed = config_mod.load()
-    ok_write = (changed["general"]["hotkey"] == "f19"
-                and changed["ollama"]["model"] == cfg["ollama"]["model"])
-    config_mod.save_setting("general", "hotkey", original_hotkey)
-    restored = config_mod.load()["general"]["hotkey"] == original_hotkey
-    check("config writer: section-aware update + restore", ok_write and restored)
+    real_paths = (config_mod.CONFIG_PATH, config_mod.LOCAL_CONFIG_PATH)
+    tmp_cfg = Path(tempfile.mkdtemp())
+    config_mod.CONFIG_PATH = tmp_cfg / "config.toml"
+    config_mod.LOCAL_CONFIG_PATH = tmp_cfg / "config.local.toml"
+    config_mod.CONFIG_PATH.write_text(real_paths[0].read_text())
+    tracked_before = config_mod.CONFIG_PATH.read_text()
+    try:
+        config_mod.save_setting("general", "hotkey", "f19")
+        config_mod.save_setting("whisper", "model", "some/model")
+        config_mod.save_setting("general", "hotkey", "left_option")
+        changed = config_mod.load()
+        local_text = config_mod.LOCAL_CONFIG_PATH.read_text()
+        ok_write = (changed["general"]["hotkey"] == "left_option"
+                    and changed["whisper"]["model"] == "some/model"
+                    and changed["ollama"]["model"] == cfg["ollama"]["model"]
+                    and local_text.count("hotkey") == 1)
+        tracked_same = config_mod.CONFIG_PATH.read_text() == tracked_before
+        config_mod.LOCAL_CONFIG_PATH.write_text(
+            '[meeting]\nenabled = true # mine\n\n[vocabulary]\n"foo" = "Foo"\n')
+        config_mod.save_setting("general", "raw_mode", True)
+        config_mod.save_setting("meeting", "your_name", "Alex")
+        kept = config_mod.load()
+        ok_merge = (kept["meeting"]["enabled"] is True
+                    and kept["meeting"]["your_name"] == "Alex"
+                    and kept["vocabulary"].get("foo") == "Foo"
+                    and kept["general"]["raw_mode"] is True
+                    and "# mine" in config_mod.LOCAL_CONFIG_PATH.read_text())
+    finally:
+        config_mod.CONFIG_PATH, config_mod.LOCAL_CONFIG_PATH = real_paths
+    check("menu choices are saved per section and win over config.toml",
+          ok_write, local_text)
+    check("menu choices never edit config.toml (so `git pull` keeps working)",
+          tracked_same)
+    check("saving a choice keeps the rest of config.local.toml", ok_merge)
 
     from dictate.hotkey import HotkeyListener
     ok_hk = True
@@ -537,10 +563,15 @@ def main() -> int:
     hist_mod.HISTORY_PATH.unlink()
     hist_mod.HISTORY_PATH = real_path
 
-    config_mod.save_setting("general", "raw_mode", True)
-    ok_true = config_mod.load()["general"]["raw_mode"] is True
-    config_mod.save_setting("general", "raw_mode", False)
-    ok_false = config_mod.load()["general"]["raw_mode"] is False
+    real_local = config_mod.LOCAL_CONFIG_PATH
+    config_mod.LOCAL_CONFIG_PATH = Path(tempfile.mkdtemp()) / "config.local.toml"
+    try:
+        config_mod.save_setting("general", "raw_mode", True)
+        ok_true = config_mod.load()["general"]["raw_mode"] is True
+        config_mod.save_setting("general", "raw_mode", False)
+        ok_false = config_mod.load()["general"]["raw_mode"] is False
+    finally:
+        config_mod.LOCAL_CONFIG_PATH = real_local
     check("raw_mode persists as real TOML boolean", ok_true and ok_false)
 
     # --- 8. Glitch fixes: hallucination gate ---------------------------------

@@ -102,8 +102,15 @@ The menu bar icon shows 🎤 ready, 🔴 recording, ⏳ working.
 **Next time:** open Terminal and run
 `cd dictate-mac && .venv/bin/python -m dictate`.
 
-**Update to the latest version:**
+**Update to the latest version:** quit Dictate first (Ctrl+C in its Terminal
+window), then run
 `cd dictate-mac && git pull && uv pip install --python .venv -r requirements.txt`
+and start it again. (No `uv`? Run `brew install uv` first.)
+
+If `git pull` says *"Your local changes to the following files would be
+overwritten: config.toml"*, an older Dictate saved a menu choice there. Run
+`git checkout -- config.toml`, then `git pull` again, and re-pick that choice
+in the menu (it is now saved in `config.local.toml`, which updates never touch).
 
 **Uninstall:** delete the `dictate-mac` folder, then optionally run
 `ollama rm qwen2.5:3b` and
