@@ -13,6 +13,7 @@ _MLX_MODEL = "mlx-community/whisper-large-v3-turbo"
 _fallback_model = None
 _local_paths: dict[str, str] = {}
 _lock = threading.Lock()
+CAREFUL_MAX_S = 120  # longest clip worth a careful second pass
 # Every MLX call runs on this one thread. MLX GPU streams are per-thread: a
 # model loaded on one thread and used on another aborts the whole process
 # ("There is no Stream(gpu, N) in current thread"). One thread also
@@ -154,7 +155,12 @@ def _run_whisper(audio, model: str, prompt: str | None,
         # noise those retries took 11-16 s to produce garbage anyway.
         segments = run(0.0)
         bad = sum(is_garbage_segment(s) for s in segments)
-        if 0 < bad < len(segments):
+        # The careful pass re-decodes the whole clip up to six times, so it
+        # is only worth it for a short clip that is mostly clear. On a long
+        # recording that is mostly noise (one left running) it took many
+        # minutes and held up every dictation behind it.
+        if (0 < bad <= len(segments) // 2
+                and len(audio) <= CAREFUL_MAX_S * 16_000):
             # Garbage mixed in with real speech: the garbled stretch may hold
             # real words, so give Whisper its full retry ladder.
             print(f"[dictate] {bad} of {len(segments)} segments unclear; "

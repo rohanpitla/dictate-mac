@@ -617,9 +617,15 @@ def _app_checks() -> None:
     Uses a fake recorder; no microphone, sound, muting or model is touched."""
     import contextlib
     import io
+    import itertools
+    import os
+    import queue
+    import threading
+
+    import numpy as np
 
     from dictate import app as app_mod
-    from dictate import config
+    from dictate import config, recorder, transcriber
     from dictate.recorder import MicrophoneError
 
     print("\n== 10. App controls (hotkey and menu) ==")
@@ -717,6 +723,66 @@ def _app_checks() -> None:
     app_mod._STARTED_WITH = started_with
     check("an app still running old code after an update notices it",
           fresh and stale)
+
+    # leftover recordings: recovered once, old ones skipped, live ones first
+    real_dir = recorder.RECORDINGS_DIR
+    rec_tmp = Path(tempfile.mkdtemp())
+    recorder.RECORDINGS_DIR = rec_tmp
+    try:
+        recent = rec_tmp / "20261217-140512-762.pcm"
+        stale_rec = rec_tmp / "20261205-121122-150.pcm"
+        for f in (recent, stale_rec):
+            f.write_bytes(b"\0" * 3200)
+        two_days = time.time() - 2 * 24 * 3600
+        os.utime(stale_rec, (two_days, two_days))
+        with contextlib.redirect_stdout(io.StringIO()):
+            claimed = app_mod.DictateApp._claim_unfinished()
+            again = app_mod.DictateApp._claim_unfinished()
+    finally:
+        recorder.RECORDINGS_DIR = real_dir
+    check("a leftover recording is recovered once, never again on relaunch",
+          [p.name for p in claimed] == ["20261217-140512-762.done.pcm"]
+          and again == [], f"{claimed} then {again}")
+    check("recordings older than a day are not recovered (still on disk)",
+          (rec_tmp / "20261205-121122-150.done.pcm").exists())
+    jobs = queue.PriorityQueue()
+    order = itertools.count()
+    holder = type("H", (), {"_jobs": jobs, "_job_seq": order,
+                            "_state_lock": threading.Lock(), "_pending": 0,
+                            "_refresh_icon": lambda self: None})()
+    app_mod.DictateApp._enqueue(holder, Path("old.pcm"), 0.0, None, recovered=True)
+    app_mod.DictateApp._enqueue(holder, Path("new.pcm"), 0.0, None)
+    first = jobs.get()[-1][0].name
+    check("a new dictation is transcribed before a recovered one", first == "new.pcm")
+
+    # a long, mostly-unclear recording is not re-decoded "carefully"
+    import types
+    calls = []
+
+    def fake_transcribe(audio, **kw):
+        calls.append(kw["temperature"])
+        n = 296 if len(audio) > 16_000 * 200 else 5
+        bad = 249 if n == 296 else 1
+        return {"segments": [{"text": " x", "avg_logprob": -2.0 if i < bad else -0.2,
+                              "compression_ratio": 1.0} for i in range(n)]}
+    saved_mod = sys.modules.get("mlx_whisper")
+    sys.modules["mlx_whisper"] = types.SimpleNamespace(transcribe=fake_transcribe)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            transcriber._run_whisper(np.zeros(16_000 * 900, np.float32), "m", None, "en")
+            long_calls = len(calls)
+            calls.clear()
+            transcriber._run_whisper(np.zeros(16_000 * 30, np.float32), "m", None, "en")
+            short_calls = len(calls)
+    finally:
+        if saved_mod is not None:
+            sys.modules["mlx_whisper"] = saved_mod
+        else:
+            del sys.modules["mlx_whisper"]
+    check("a 15-minute mostly-noise recording is transcribed in one pass",
+          long_calls == 1, str(long_calls))
+    check("a short clip with one unclear stretch still gets the careful pass",
+          short_calls == 2, str(short_calls))
 
 
 def _mic_helper_checks() -> None:

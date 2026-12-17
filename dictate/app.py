@@ -1,6 +1,7 @@
 """Dictate menu bar app: wires hotkey -> recorder -> transcriber -> paster."""
 
 import atexit
+import itertools
 import queue
 import subprocess
 import sys
@@ -38,6 +39,7 @@ MEETING_START_TEXT = """While Meeting Mode is on, Dictate listens to your microp
 • Recording people without telling them is illegal in some places. Make sure you are allowed to do this in your meeting."""
 
 MAX_RECORDING_S = 15 * 60  # a forgotten recording stops itself
+RECOVER_MAX_AGE_S = 24 * 60 * 60
 
 _CODE_DIR = Path(__file__).resolve().parent
 
@@ -99,7 +101,10 @@ class DictateApp(rumps.App):
         self._state_lock = threading.Lock()
         self._recording = False
         self._pending = 0
-        self._jobs: queue.Queue = queue.Queue()
+        # Live dictations jump ahead of recovered ones: an old recording
+        # being re-transcribed must never hold up what you just said.
+        self._jobs: queue.PriorityQueue = queue.PriorityQueue()
+        self._job_seq = itertools.count()
         # The hotkey thread and the menu only post events here; the
         # controller thread does the actual microphone work. A stuck audio
         # device can therefore never freeze the hotkey or the menu.
@@ -419,16 +424,38 @@ class DictateApp(rumps.App):
                          name="dictate-pipeline").start()
         threading.Thread(target=self._idle_unloader, daemon=True,
                          name="dictate-idle-unload").start()
-        threading.Thread(target=self._recover_unfinished, args=(ollama_warmup,),
+        # Claimed before the hotkey starts, so no new recording is caught up in it.
+        leftovers = self._claim_unfinished()
+        threading.Thread(target=self._recover_unfinished,
+                         args=(ollama_warmup, leftovers),
                          daemon=True, name="dictate-recover").start()
         self._hotkey.start()
         threading.Thread(target=self._controller, daemon=True,
                          name="dictate-controller").start()
 
-    def _recover_unfinished(self, ollama_warmup: threading.Thread) -> None:
+    @staticmethod
+    def _claim_unfinished() -> list:
         """Recordings whose text never reached history (the app froze, crashed
-        or was restarted mid-dictation) are transcribed now."""
-        unfinished = recorder.unfinished_recordings()
+        or was restarted mid-dictation), to be transcribed now."""
+        unfinished = []
+        for path in recorder.unfinished_recordings():
+            # Recovery is tried once: marked first, so quitting or a crash
+            # during it can't restart it on every launch. Old ones are left
+            # for "Re-transcribe Last Recording" instead of surfacing days
+            # later on the clipboard.
+            try:
+                old = time.time() - path.stat().st_mtime > RECOVER_MAX_AGE_S
+                path = recorder.mark_done(path)
+            except OSError:
+                continue
+            if old:
+                print(f"[dictate] skipped recovering {path.name}: older than a day")
+            else:
+                unfinished.append(path)
+        return unfinished
+
+    def _recover_unfinished(self, ollama_warmup: threading.Thread,
+                            unfinished: list) -> None:
         if not unfinished:
             return
         ollama_warmup.join(40)  # so recovered text gets cleaned up too
@@ -565,11 +592,12 @@ class DictateApp(rumps.App):
         with self._state_lock:
             self._pending += 1
         self._refresh_icon()
-        self._jobs.put((path, record_ms, bundle_id, recovered))
+        self._jobs.put((1 if recovered else 0, next(self._job_seq),
+                        (path, record_ms, bundle_id, recovered)))
 
     def _worker(self) -> None:
         while True:
-            job = self._jobs.get()
+            *_order, job = self._jobs.get()
             try:
                 self._process(*job)
             except Exception:
