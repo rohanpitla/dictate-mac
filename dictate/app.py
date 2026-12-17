@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 import rumps
 from PyObjCTools import AppHelper
@@ -33,10 +34,28 @@ _alert = dialogs.alert  # rumps.alert opens behind other windows
 MEETING_START_TEXT = """While Meeting Mode is on, Dictate listens to your microphone and to everything your Mac plays, and shows a live transcript in a panel that is hidden from screen sharing.
 
 • Audio and transcript stay in memory on this Mac and are erased when you stop. Nothing is saved unless you set save_transcript = true.
-• If an API key is saved, transcript text (never audio) is sent to the provider in config.toml to write catch-ups and talking points.
+• If an API key is saved, transcript text and the matching notes from your Meeting Vault (never audio) are sent to the provider below to write catch-ups and answers.
 • Recording people without telling them is illegal in some places. Make sure you are allowed to do this in your meeting."""
 
 MAX_RECORDING_S = 15 * 60  # a forgotten recording stops itself
+
+_CODE_DIR = Path(__file__).resolve().parent
+
+
+def _code_stamp() -> float:
+    """Newest change to Dictate's own code. Python keeps running the code it
+    started with, so after a `git pull` the app must be reopened."""
+    try:
+        return max(p.stat().st_mtime for p in _CODE_DIR.rglob("*.py"))
+    except (OSError, ValueError):
+        return 0.0
+
+
+_STARTED_WITH = _code_stamp()
+
+
+def code_updated_since_start() -> bool:
+    return _code_stamp() > _STARTED_WITH + 1
 
 MODEL_CHOICES = [
     ("Large v3 Turbo (best)", "mlx-community/whisper-large-v3-turbo"),
@@ -186,6 +205,11 @@ class DictateApp(rumps.App):
             destination = ("Transcript text will be sent to: "
                            f"{brain_host(self._config['meeting']['base_url'])} "
                            f"(model {self._config['meeting']['model']}).")
+        if code_updated_since_start():
+            print("[meeting] Dictate was updated since it opened; asked to reopen")
+            destination += ("\n\n⚠️ Dictate was updated since you opened it, and "
+                            "it is still running the old version. Quit Dictate "
+                            "and open it again first to get the fixes.")
         # Starting is always a deliberate, confirmed act — never automatic.
         if _alert(title="Start Meeting Mode?",
                        message=f"{MEETING_START_TEXT}\n\n{destination}",

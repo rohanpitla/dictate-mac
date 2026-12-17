@@ -679,6 +679,13 @@ def _app_checks() -> None:
     check("a stalled microphone stops the recording and keeps the audio",
           stall_stopped)
     check("a microphone error leaves the app idle, not stuck recording", mic_error)
+    fresh = not app_mod.code_updated_since_start()
+    started_with = app_mod._STARTED_WITH
+    app_mod._STARTED_WITH = started_with - 3600  # as if files changed since
+    stale = app_mod.code_updated_since_start()
+    app_mod._STARTED_WITH = started_with
+    check("an app still running old code after an update notices it",
+          fresh and stale)
 
 
 def _mic_helper_checks() -> None:
@@ -998,6 +1005,15 @@ def _meeting_checks() -> None:
     panel = Overlay()
     panel._build()
     check("panel is excluded from screen capture", panel._panel.sharingType() == 0)
+    from AppKit import NSScreen, NSIntersectsRect
+    from Foundation import NSMakeRect
+    panel._panel.setFrame_display_(NSMakeRect(-9000, -9000, 380, 430), False)
+    panel._show()  # next meeting: the panel must come back into view
+    frame = panel._panel.frame()
+    check("a reused panel is put back on screen at the next meeting",
+          any(NSIntersectsRect(frame, s.visibleFrame()) for s in NSScreen.screens()),
+          str(frame))
+    panel._hide()
     panel._panel.close()
 
     # --- a whole session
@@ -1129,6 +1145,43 @@ def _meeting_checks() -> None:
         warned = wait(lambda: "rejected the API key" in bad_key.note)
         bad_key.stop()
     check("a wrong key is reported as soon as the meeting starts", warned)
+
+    # the answer key: always visible, logged as an event, revived if it dies
+    class FakeHotkey:
+        made = []
+
+        def __init__(self, on_tap):
+            self.on_tap, self.alive, self.stopped = on_tap, False, False
+            FakeHotkey.made.append(self)
+
+        def start(self): self.alive = True
+        def is_alive(self): return self.alive
+        def stop(self): self.alive, self.stopped = False, True
+
+    keyed_overlay = FakeOverlay()
+    keyed = session_mod.MeetingSession(
+        cfg, "model", keyed_overlay,
+        brain=make_brain([Reply(200, "OK"), Reply(200, "Say: Sure, Monday works.")]),
+        system_audio_factory=FakeSystemAudio, mic_factory=FakeMic,
+        transcribe=lambda audio, *a: "x", hotkey_factory=FakeHotkey)
+    key_log = io.StringIO()
+    with contextlib.redirect_stdout(key_log), contextlib.redirect_stderr(key_log):
+        keyed.start()
+        wait(lambda: keyed._brain_ready)
+        placeholder = dict(keyed_overlay.sections).get("Say this", "")
+        FakeHotkey.made[-1].on_tap()
+        answered = wait(lambda: "Monday" in keyed.say)
+        FakeHotkey.made[-1].alive = False  # the listener dies mid-meeting
+        revived = wait(lambda: len(FakeHotkey.made) == 2
+                       and FakeHotkey.made[-1].alive, 4)
+        keyed.stop()
+    check("'Say this' is shown from the start and names the key to tap",
+          "Tap Right Option" in placeholder, placeholder)
+    check("a tap is logged as an event (no content) and answered",
+          answered and "answer requested" in key_log.getvalue()
+          and "Monday" not in key_log.getvalue(), key_log.getvalue())
+    check("a dead answer key is restarted, and stopped with the meeting",
+          revived and all(h.stopped for h in FakeHotkey.made))
     dictating = session_mod.MeetingSession(
         cfg, "model", FakeOverlay(), brain=make_brain([Reply(200)]),
         system_audio_factory=FakeSystemAudio, mic_factory=FakeMic,

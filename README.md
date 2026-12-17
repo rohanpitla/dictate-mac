@@ -163,9 +163,18 @@ experimental. To try it, create `config.local.toml` next to `config.toml` contai
    (Dictate builds its small audio helper from `helper/sysaudio.swift` on first use).
 2. System Settings > Privacy & Security > **Screen & System Audio Recording**:
    turn on the app you start Dictate from (e.g. Terminal), then reopen it.
-3. In `config.toml` under `[meeting]`, set `your_name`, and `base_url` /
-   `model` for your provider (any OpenAI-compatible API).
-4. Menu bar > **Set Meeting API Key…** and paste your own key.
+3. In the same `config.local.toml`, under `[meeting]`, add your first name,
+   so it can tell when someone speaks to you:
+   ```toml
+   [meeting]
+   enabled = true
+   your_name = "Alex"
+   ```
+   Suggestions use DeepSeek by default. To use another provider (any
+   OpenAI-compatible API), also set `base_url` and `model` there.
+4. Get your own key at [platform.deepseek.com](https://platform.deepseek.com)
+   and add a small prepaid balance (with no credit, suggestions pause and the
+   panel says so). Then menu bar > **Set Meeting API Key…** and paste it.
    Without a key you still get the live transcript, with no suggestions.
 5. Optional but recommended: menu bar > **Open Meeting Vault** and add your
    prep notes as `.md` or `.txt` files (one topic per paragraph). For each
@@ -178,6 +187,19 @@ experimental. To try it, create `config.local.toml` next to `config.toml` contai
    Ollama: set `base_url = "http://localhost:11434/v1"`, a `model` you've
    pulled (e.g. `qwen2.5:7b`), and `request_extra = {}`. No key needed.
 
+### In a call
+
+1. Menu bar > **Start Meeting Mode…** and confirm. A dark panel appears in
+   the **top-right corner** of your screen. Only you can see it; drag it
+   anywhere.
+2. When someone asks you a question, an answer appears under **Say this**
+   by itself. Tap **Right Option** any time for an answer to what was just
+   said; tap again for a different one.
+3. Menu bar > **Stop Meeting Mode** when the call ends.
+
+After updating Dictate (`git pull`), quit it and open it again: a running
+copy keeps using the old version (the start dialog warns you if so).
+
 ### Privacy and security
 
 - **Audio never leaves your Mac** and is never written to disk in Meeting Mode.
@@ -185,7 +207,9 @@ experimental. To try it, create `config.local.toml` next to `config.toml` contai
   only if you set `save_transcript = true` (private to your account, last 10 kept).
 - **Only transcript text and the matching notes are sent**, to the one HTTPS
   endpoint in `base_url`, and only if a key is saved. Plain `http://` is
-  refused, except to a model on your own Mac (`localhost`).
+  refused, except to a model on your own Mac (`localhost`). DeepSeek, the
+  default, stores data on servers in China; for a meeting where that matters,
+  use the local option (setup step 6) or another provider.
 - **The API key is stored in the macOS Keychain**, never in a file or a log.
   Use your own key; never share one.
 - **A key is tied to its provider's address** and is only ever sent there. If

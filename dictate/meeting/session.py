@@ -128,12 +128,7 @@ class MeetingSession:
                                    f"({type(exc).__name__})") from exc
             self._hotkey = None
             if self._hotkey_factory is not None:
-                try:
-                    self._hotkey = self._hotkey_factory(lambda: self.ask_now())
-                    self._hotkey.start()
-                except Exception as exc:
-                    print(f"[meeting] suggestion hotkey unavailable: {exc!r}",
-                          file=sys.stderr)
+                self._hotkey = self._start_hotkey()
             self._run = run
         for target, name_ in ((self._transcriber, "meeting-transcribe"),
                               (self._thinker, "meeting-think"),
@@ -146,6 +141,21 @@ class MeetingSession:
         print("[meeting] started"
               + ("" if not self._brain_problem
                  else f" (suggestions off: {self._brain_problem})"))
+
+    def _start_hotkey(self):
+        try:
+            hotkey = self._hotkey_factory(lambda: self.ask_now())
+            hotkey.start()
+            print(f"[meeting] {self._key_label()} ready for answers")
+            return hotkey
+        except Exception as exc:
+            print(f"[meeting] suggestion hotkey unavailable: {exc!r}",
+                  file=sys.stderr)
+            return None
+
+    def _key_label(self) -> str:
+        from dictate.hotkey import HOTKEY_LABELS
+        return HOTKEY_LABELS.get(self._cfg.get("suggest_hotkey", ""), "the hotkey")
 
     def _summary_s(self) -> float:
         try:
@@ -359,6 +369,22 @@ class MeetingSession:
                 except (SystemAudioError, OSError) as exc:
                     self.stop(str(exc))
                     return
+            hotkey = getattr(self, "_hotkey", None)
+            if (hotkey is not None and self._hotkey_factory is not None
+                    and not hotkey.is_alive()):
+                # A dead listener means taps silently do nothing: replace it.
+                print("[meeting] answer hotkey stopped; restarting it",
+                      file=sys.stderr)
+                try:
+                    hotkey.stop()
+                except Exception:
+                    pass
+                new = self._start_hotkey()
+                with self._lock:
+                    if run is self._run:
+                        self._hotkey, new = new, None
+                if new is not None:  # the meeting stopped meanwhile
+                    new.stop()
             if now >= self._next_catch_up:
                 self._next_catch_up = now + self._summary_s()
                 if len(self.transcript) > self._summarized:
@@ -391,6 +417,7 @@ class MeetingSession:
         """The "what should I say?" hotkey."""
         if not self.active:
             return
+        print("[meeting] answer requested")  # the event only, never content
         if self._asking:
             self._ask_again = True  # each tap gets its own answer, in turn
             return
@@ -410,9 +437,7 @@ class MeetingSession:
         elif self._brain_ready:
             status += "\nSuggestions on"
             if getattr(self, "_hotkey", None) is not None:
-                from dictate.hotkey import HOTKEY_LABELS
-                key = HOTKEY_LABELS.get(self._cfg.get("suggest_hotkey", ""), "the hotkey")
-                status += f" · tap {key} for an answer, again for another"
+                status += f" · tap {self._key_label()} for an answer, again for another"
         elif not self.note:
             status += "\nChecking the suggestion service…"
         if self._dropped:
@@ -422,10 +447,18 @@ class MeetingSession:
         live = self.transcript.render(max_chars=420)
         self._overlay.render([
             ("Meeting mode", status),
-            ("Say this", self.say),
+            ("Say this", self.say or self._say_placeholder()),
             ("Catch-up", self.summary),
             ("Live", live or "Waiting for someone to speak…"),
         ])
+
+    def _say_placeholder(self) -> str:
+        if self._brain_problem:
+            return ""
+        if getattr(self, "_hotkey", None) is not None:
+            return (f"Tap {self._key_label()} any time for an answer. One also "
+                    "appears here on its own when someone asks you a question.")
+        return "An answer appears here when someone asks you a question."
 
     # --------------------------------------------------------------- stop --
     def stop(self, reason: str = "") -> None:

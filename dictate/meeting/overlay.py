@@ -31,13 +31,17 @@ class Overlay:
         self.failed = ""  # set when the panel could not be opened hidden
 
     # ------------------------------------------------------- main thread --
-    def _build(self) -> None:
-        screen = NSScreen.mainScreen().visibleFrame()
-        rect = NSMakeRect(screen.origin.x + screen.size.width - WIDTH - 20,
+    @staticmethod
+    def _home_rect():
+        """Top-right corner of the screen in use right now."""
+        screen = (NSScreen.mainScreen() or NSScreen.screens()[0]).visibleFrame()
+        return NSMakeRect(screen.origin.x + screen.size.width - WIDTH - 20,
                           screen.origin.y + screen.size.height - HEIGHT - 20,
                           WIDTH, HEIGHT)
+
+    def _build(self) -> None:
         panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
-            rect, _BORDERLESS_NONACTIVATING, 2, False)
+            self._home_rect(), _BORDERLESS_NONACTIVATING, 2, False)
         panel.setSharingType_(_SHARING_NONE)
         if panel.sharingType() != _SHARING_NONE:
             panel.close()
@@ -69,6 +73,11 @@ class Overlay:
         try:
             if self._panel is None:
                 self._build()
+            else:
+                # The panel is reused across meetings. Screens change in
+                # between (a monitor unplugged, a drag last time), so put it
+                # back where the user expects it instead of somewhere unseen.
+                self._panel.setFrame_display_(self._home_rect(), True)
             self._panel.orderFrontRegardless()
         except Exception as exc:
             self._panel = None
