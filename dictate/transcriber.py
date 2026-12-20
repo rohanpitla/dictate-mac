@@ -246,10 +246,7 @@ def transcribe(wav_path: str, model: str = _MLX_MODEL,
 def transcribe_samples(samples, model: str = _MLX_MODEL,
                        prompt: str | None = None,
                        language: str | None = None) -> str:
-    """Transcribe float32 samples (16 kHz mono, -1..1) held in memory.
-
-    Meeting Mode uses this so meeting audio never touches the disk.
-    """
+    """Transcribe float32 samples (16 kHz mono, -1..1) held in memory."""
     audio = trim_silence(samples)
     if len(audio) == 0:
         return ""
