@@ -4,8 +4,8 @@ Notes on how Dictate is put together and why. See the [README](../README.md) for
 
 ## The contract
 
-Hold a hotkey (default: Right Option) in any app. A subtle sound plays; the
-mic records while the key is held (push-to-talk). On release: audio → local
+Tap a hotkey (default: Fn) in any app. A subtle sound plays and the mic
+starts recording; tap it again to stop. Then: audio → local
 Whisper transcription → local LLM cleanup → cleaned text is pasted into the
 focused field at the cursor.
 
@@ -93,13 +93,9 @@ default cleanup for that browser rather than retrying every dictation.
 - **Ollama `keep_alive: -1`**: Ollama's default 5-minute model unload made
   the first dictation after a break stall for several seconds while it
   reloaded. Keeping the model resident fixes that.
-- **Cancel on other keypress**: since the hotkey (Right Option) is also a
-  typing modifier, pressing another key while it's held cancels the
-  recording instead of transcribing a mixed signal.
-- **Hands-free latch**: double-tapping the hotkey toggles continuous
-  listening without holding the key down; a double-tap that's held instead
-  behaves like normal push-to-talk. Small state machine on the press/release
-  handlers.
+- **Clean taps only**: Fn and Option are also typing modifiers, so a press
+  only counts as a tap if no other key was pressed while it was down.
+  Fn+arrow or Option+letter shortcuts never start or stop a recording.
 - **Audio ducking**: system audio output mutes for the duration of a
   dictation and restores afterward, so a recording isn't picked up over
   whatever else is playing.

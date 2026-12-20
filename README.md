@@ -1,62 +1,67 @@
 # Dictate
 
-A free, fully local voice dictation tool for macOS. Tap a hotkey anywhere
-on your Mac, speak, tap again — clean, formatted text appears wherever your
-cursor is. No subscriptions, no cloud, no audio ever leaves your machine.
+Tap a key, talk, tap again, and clean, formatted text appears wherever your cursor is: Mail, Slack, Notes, a browser form. Speech recognition and cleanup both run on your Mac, so your audio and text never leave it. Free, no account.
 
-## Why
+<!-- DEMO -->
 
-I was paying for Wispr Flow to get good voice dictation and didn't love
-handing over a monthly subscription for something that's fundamentally just
-speech-to-text plus a bit of cleanup. Once local Whisper models and small
-local LLMs got fast enough to run comfortably on Apple Silicon, and once the
-big AI apps started shipping their own built-in voice dictation, it was
-clear this didn't need to be a paid, cloud-dependent product — it could just
-run entirely on-device. So I built my own.
+## What you get
 
-## Requirements
+You say, with all the pauses and filler:
 
-- **macOS on Apple Silicon.** Transcription runs on [MLX](https://github.com/ml-explore/mlx),
-  Apple's on-device ML framework — this will not run on Intel Macs or Linux.
-- [Ollama](https://ollama.com) installed and running, for the local cleanup pass.
-- Python 3.13 (the setup below installs it for you with `uv`).
+> i want you to do three things for me um first go through the resume and fix any grammar mistakes second make the summary shorter third uh add the new project keep it to one page
 
-## What it does
+Dictate pastes something like this (illustrative; the exact cleanup depends on the model):
 
-1. Tap **Fn / Globe** (configurable) anywhere — a sound plays and the mic
-   starts recording. No need to hold the key.
-2. Tap it again — the recording is transcribed locally with Whisper, then passed
-   through a local LLM that strips filler words and fixes punctuation
-   without changing your meaning or tone.
-3. The cleaned text is pasted at your cursor, in whatever app is focused.
+```text
+I want you to do three things for me.
 
-If Ollama isn't running, or the cleanup output looks wrong, it just pastes
-the raw transcript — you never lose what you said.
+1. Go through the resume and fix any grammar mistakes.
+2. Make the summary shorter.
+3. Add the new project.
+
+Keep it to one page.
+```
+
+Turning that cleaned-up sentence into a numbered list is a check in `smoke_test.py`, so it can't quietly stop working.
+
+## How it works
+
+```mermaid
+flowchart LR
+  key([Tap Fn]) --> mic[Mic helper<br/>audio saved to disk<br/>as you speak]
+  mic --> whisper[Whisper large-v3-turbo<br/>on Apple Silicon GPU, MLX]
+  whisper --> llm[Local LLM cleanup<br/>qwen2.5:3b via Ollama]
+  llm --> guard{Guardrails<br/>pass?}
+  guard -- yes --> fmt[Layout: lists,<br/>paragraphs, emails]
+  guard -- "no, or Ollama down" --> raw[Raw transcript]
+  fmt --> paste[Paste at cursor,<br/>restore your clipboard]
+  raw --> paste
+```
+
+1. **Record.** A small Swift helper captures the mic and writes audio to disk while you talk. If the app crashes or quits mid-dictation, recordings from the last 24 hours are transcribed on the next launch.
+2. **Transcribe.** Whisper `large-v3-turbo` runs on the Mac's GPU through Apple's [MLX](https://github.com/ml-explore/mlx).
+3. **Clean up.** A 3B-parameter local model removes filler words and fixes punctuation, at temperature 0, with a prompt that forbids rewording.
+4. **Check.** Small models sometimes over-edit, so the result is thrown away and the raw transcript is used if it changes length too much, drops a clause, changes a number, or starts answering instead of transcribing. The worst case is unpolished text: the cleanup step can't drop or change what Whisper heard.
+5. **Format and paste.** Spoken lists become lists, long dictations become paragraphs, and in an email the greeting and sign-off you spoke go on their own lines. Then it pastes with Cmd+V and puts back whatever was on your clipboard, images and files included.
+
+Every stage is timed, and **Latency Stats** in the menu shows p50/p95 for each one on your own dictations.
 
 ## Features
 
-- **Per-app modes** — automatically switches style depending on the focused
-  app: professional-but-warm for Mail/Gmail, casual for Slack/Discord/
-  Messages, raw passthrough (no LLM at all) for code editors and terminals.
-- **Custom vocabulary** — a configurable list of misheard → correct term
-  replacements for names, acronyms, and jargon Whisper reliably gets wrong.
-- **Modifier-safe hotkey** — using the key in a shortcut (Fn+arrow,
-  Option+letter) never starts a recording; only a clean tap does. If you use
-  Fn, set System Settings → Keyboard → "Press 🌐 key to" → Do Nothing.
-- **Audio ducking** — mutes other system audio while you're dictating so it
-  isn't picked up by the mic.
-- **Dictations can't be lost** — audio is saved to disk while you speak. If
-  the app freezes or is restarted, the recording is transcribed on the next
-  launch and copied to your clipboard. Only the 5 newest recordings are
-  kept; "Re-transcribe Last Recording" in the menu redoes the latest one.
-- **Clipboard-safe pasting** — your existing clipboard (including images and
-  files, not just text) is restored right after the paste.
-- **Menu bar settings** — enable/disable, hotkey choice, Whisper model size,
-  a raw-mode toggle, dictation history, and p50/p95 latency stats.
+- **Per-app style:** warm and professional in Mail and Gmail, casual in Slack, Discord and Messages, raw (no LLM) in code editors and terminals.
+- **Custom vocabulary:** a misheard → correct list for names, acronyms and jargon Whisper gets wrong.
+- **Modifier-safe hotkey:** Fn+arrow or Option+letter shortcuts never start a recording; only a clean tap does.
+- **Audio ducking:** other audio is muted while you talk, so it isn't transcribed.
+- **History and re-transcribe:** the last 20 dictations are in the menu, and the latest recording can be transcribed again.
+- **Private by design:** after the one-time model download, the only network calls are to Ollama on `localhost`; nothing you say is written to the log, and only the 5 newest recordings are kept.
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the architecture and the reasoning
-behind the trickier parts (the cleanup prompt, guardrails, reliability
-fixes).
+Design notes and the reasoning behind the trickier parts (the cleanup prompt, guardrails, reliability fixes) are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Requirements
+
+- **A Mac with Apple Silicon** (M1 or newer). MLX doesn't run on Intel Macs.
+- [Ollama](https://ollama.com), for the cleanup step. Setup installs it.
+- About 5 GB of disk for the two models.
 
 ## Setup (about 10 minutes)
 
