@@ -1,11 +1,11 @@
-# Dictate — Testing Guide (Phases 1–4)
+# Dictate — Testing Guide
 
 ## 1. Automated smoke test (no mic or permissions needed)
 
 Open **Terminal.app**, then:
 
 ```bash
-cd ~/Developer/dictate
+cd dictate-mac
 .venv/bin/python smoke_test.py
 ```
 
@@ -15,7 +15,7 @@ clipboard round-trip, empty-audio edge cases).
 ## 2. First launch & permissions (one-time)
 
 ```bash
-cd ~/Developer/dictate
+cd dictate-mac
 .venv/bin/python -m dictate
 ```
 
@@ -25,7 +25,7 @@ On first launch macOS will prompt for permissions. Grant **all three** to
 | Permission | Where | Needed for |
 |---|---|---|
 | Accessibility | System Settings → Privacy & Security → Accessibility → Terminal ON | pasting (Cmd+V simulation) |
-| Input Monitoring | System Settings → Privacy & Security → Input Monitoring → Terminal ON | the Right Option hotkey |
+| Input Monitoring | System Settings → Privacy & Security → Input Monitoring → Terminal ON | the global hotkey (Fn by default) |
 | Microphone | prompt appears on your first dictation | recording |
 
 **After granting Accessibility or Input Monitoring, quit Dictate (menu bar 🎤
@@ -121,7 +121,7 @@ Click the 🎤 menu bar icon:
 1. Open **Automator** → New Document → **Application**.
 2. Add a **Run Shell Script** action containing:
    ```bash
-   cd ~/Developer/dictate && .venv/bin/python -m dictate
+   cd dictate-mac && .venv/bin/python -m dictate
    ```
 3. Save as **Dictate** in /Applications.
 4. **System Settings → General → Login Items** → **+** → add Dictate.
