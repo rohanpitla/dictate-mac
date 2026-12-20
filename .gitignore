@@ -3,7 +3,5 @@ __pycache__/
 *.pyc
 history.jsonl
 .DS_Store
-helper/sysaudio
-meeting_notes.md
 helper/micaudio
 config.local.toml
