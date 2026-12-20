@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 
 from dictate.config import PROJECT_ROOT
-from dictate.meeting.sysaudio import SystemAudioError, build_helper
+from dictate.helper_build import HelperBuildError, build_helper
 
 SOURCE = PROJECT_ROOT / "helper" / "micaudio.swift"
 BINARY = PROJECT_ROOT / "helper" / "micaudio"
@@ -42,7 +42,7 @@ def prepare() -> bool:
     try:
         build_helper(SOURCE, BINARY)
         _ready = True
-    except (SystemAudioError, OSError) as exc:
+    except (HelperBuildError, OSError) as exc:
         _ready = False
         print(f"[dictate] microphone helper unavailable, using the built-in "
               f"recorder instead: {exc}", file=sys.stderr)
