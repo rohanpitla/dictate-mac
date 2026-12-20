@@ -19,10 +19,6 @@ from dictate import config as config_mod
 from dictate.ducking import OutputMuter
 from dictate.hotkey import HOTKEY_LABELS, HotkeyListener
 from dictate import dialogs
-from dictate.meeting import keychain
-from dictate.meeting.brain import Brain, BrainError, brain_host
-from dictate.meeting.overlay import Overlay
-from dictate.meeting.session import MeetingError, MeetingSession
 from dictate.recorder import MicrophoneError, Recorder
 
 ICON_IDLE = "🎤"
@@ -31,12 +27,6 @@ ICON_BUSY = "⏳"
 
 _alert = dialogs.alert  # rumps.alert opens behind other windows
 
-
-MEETING_START_TEXT = """While Meeting Mode is on, Dictate listens to your microphone and to everything your Mac plays, and shows a live transcript in a panel that is hidden from screen sharing.
-
-• Audio and transcript stay in memory on this Mac and are erased when you stop. Nothing is saved unless you set save_transcript = true.
-• If an API key is saved, transcript text and the matching notes from your Meeting Vault (never audio) are sent to the provider below to write catch-ups and answers.
-• Recording people without telling them is illegal in some places. Make sure you are allowed to do this in your meeting."""
 
 MAX_RECORDING_S = 15 * 60  # a forgotten recording stops itself
 RECOVER_MAX_AGE_S = 24 * 60 * 60
@@ -110,9 +100,6 @@ class DictateApp(rumps.App):
         # device can therefore never freeze the hotkey or the menu.
         self._events: queue.Queue = queue.Queue()
         self._hotkey = self._make_listener(self._hotkey_name)
-        self._overlay = Overlay()
-        self._meeting: MeetingSession | None = None
-        self._meeting_starting = False
 
     def _make_listener(self, hotkey_name: str) -> HotkeyListener:
         return HotkeyListener(hotkey_name,
@@ -147,29 +134,12 @@ class DictateApp(rumps.App):
                                              callback=self._on_toggle_raw_mode)
         self._raw_mode_item.state = 1 if self._raw_mode else 0
 
-        self._meeting_item = rumps.MenuItem("Start Meeting Mode…",
-                                            callback=self._on_toggle_meeting)
-
-        # Greyed out unless a dictation is being recorded, so it is never
-        # mistaken for the way to stop Meeting Mode.
+        # Greyed out unless a dictation is being recorded.
         self._stop_item = rumps.MenuItem("Stop Dictation")
-
-        # Meeting Mode is experimental and off unless enabled in config.toml.
-        meeting_items = []
-        if self._config.get("meeting", {}).get("enabled", False):
-            meeting_items = [
-                self._meeting_item,
-                rumps.MenuItem("Open Meeting Vault (notes for answers)",
-                               callback=self._on_open_vault),
-                rumps.MenuItem("Set Meeting API Key…",
-                               callback=self._on_set_meeting_key),
-                None,
-            ]
 
         self.menu = [
             self._info_item,
             None,
-            *meeting_items,
             self._stop_item,
             rumps.MenuItem("Re-transcribe Last Recording",
                            callback=self._on_retranscribe_last),
@@ -184,138 +154,6 @@ class DictateApp(rumps.App):
             rumps.MenuItem("Open Config File", callback=self._on_open_config),
             rumps.MenuItem("Launch at Login…", callback=self._on_launch_at_login),
         ]
-
-    # ----------------------------------------------------- meeting mode --
-    def _meeting_active(self) -> bool:
-        return self._meeting is not None and self._meeting.active
-
-    def _on_toggle_meeting(self, _item) -> None:
-        if self._meeting_active():
-            threading.Thread(target=self._meeting.stop, daemon=True,
-                             name="meeting-stop").start()
-            return
-        if self._meeting_starting:
-            return  # a second click while starting must not start a second session
-        # Pick up config.toml edits (name, provider) without a restart.
-        try:
-            self._config["meeting"] = config_mod.load()["meeting"]
-        except Exception as exc:
-            _alert(title="Meeting Mode",
-                        message=f"config.toml could not be read: {exc}")
-            return
-        problem = Brain(self._config["meeting"]).problem()
-        if problem:
-            destination = f"Suggestions are OFF ({problem}). Nothing will leave this Mac."
-        else:
-            destination = ("Transcript text will be sent to: "
-                           f"{brain_host(self._config['meeting']['base_url'])} "
-                           f"(model {self._config['meeting']['model']}).")
-        if code_updated_since_start():
-            print("[meeting] Dictate was updated since it opened; asked to reopen")
-            destination += ("\n\n⚠️ Dictate was updated since you opened it, and "
-                            "it is still running the old version. Quit Dictate "
-                            "and open it again first to get the fixes.")
-        # Starting is always a deliberate, confirmed act — never automatic.
-        if _alert(title="Start Meeting Mode?",
-                       message=f"{MEETING_START_TEXT}\n\n{destination}",
-                       ok="Start Listening", cancel="Cancel") != 1:
-            return
-        self._meeting_starting = True
-        self._meeting_item.title = "Starting Meeting Mode…"
-        threading.Thread(target=self._start_meeting, daemon=True,
-                         name="meeting-start").start()
-
-    def _start_meeting(self) -> None:
-        def hotkey_factory(on_tap):
-            name = self._config.get("meeting", {}).get("suggest_hotkey", "")
-            if name not in HOTKEY_LABELS or name == self._hotkey_name:
-                raise ValueError("meeting.suggest_hotkey is unset or the same "
-                                 "as the dictation hotkey")
-            return HotkeyListener(name, on_tap=on_tap)
-
-        session = MeetingSession(self._config, self._model, self._overlay,
-                                 on_stopped=self._on_meeting_stopped,
-                                 # words dictated into another app are not
-                                 # part of the meeting
-                                 mic_paused=lambda: self._recording,
-                                 hotkey_factory=hotkey_factory)
-        self._meeting = session  # set first, so "stop" works from the first moment
-        try:
-            session.start()
-        except Exception as exc:
-            self._meeting_starting = False
-            message = (str(exc) if isinstance(exc, MeetingError)
-                       else f"unexpected error ({type(exc).__name__})")
-            print(f"[meeting] could not start: {message}", file=sys.stderr)
-            AppHelper.callAfter(self._meeting_ui, False)
-            AppHelper.callAfter(
-                lambda: _alert(title="Meeting Mode could not start",
-                                    message=message))
-            return
-        self._meeting_starting = False
-        AppHelper.callAfter(self._meeting_ui, True)
-
-    def _on_meeting_stopped(self, reason: str) -> None:
-        AppHelper.callAfter(self._meeting_ui, False)
-        if reason:  # it stopped by itself: say why
-            print(f"[meeting] stopped by itself: {reason}", file=sys.stderr)
-            AppHelper.callAfter(
-                lambda: _alert(title="Meeting Mode stopped", message=reason))
-
-    def _meeting_ui(self, active: bool) -> None:
-        # Only the menu item changes. The menu bar icon stays the same on
-        # purpose: the menu bar is visible in a full-screen share, and the
-        # hidden panel is what tells you Meeting Mode is listening.
-        self._meeting_item.title = ("Stop Meeting Mode (listening now)" if active
-                                    else "Start Meeting Mode…")
-
-    def _on_open_vault(self, _sender) -> None:
-        from pathlib import Path
-
-        from dictate.meeting import vault
-        folder = self._config.get("meeting", {}).get("vault") or ""
-        try:
-            path = vault.ensure(Path(folder).expanduser() if folder else vault.DEFAULT_DIR)
-        except OSError as exc:
-            _alert(title="Meeting Vault", message=f"The folder could not be created: {exc}")
-            return
-        subprocess.Popen(["open", str(path)])
-
-    def _on_set_meeting_key(self, _item) -> None:
-        try:
-            host = brain_host(config_mod.load()["meeting"]["base_url"])
-        except (BrainError, Exception) as exc:
-            _alert(title="Meeting API Key",
-                        message=f"Fix meeting.base_url in config.toml first: {exc}")
-            return
-        try:
-            saved = keychain.get_key(account=host) is not None
-        except keychain.KeychainError:
-            saved = False
-        text = dialogs.ask_secret(
-            f"API Key for {host}",
-            f"Paste your API key for {host}. It is stored in your macOS "
-            "Keychain, not in any file, and is only ever sent to that "
-            "address.\n"
-            + ("A key is already saved. Leave this empty and click Save to "
-               "remove it." if saved else "No key is saved yet."))
-        if text is None:
-            return
-        key = text.strip()
-        if key and (len(key) < 8 or any(c.isspace() for c in key)):
-            _alert(title="Meeting API Key",
-                   message="That does not look like an API key (it has "
-                           "spaces or is very short). Nothing was changed.")
-            return
-        try:
-            if key:
-                keychain.set_key(key, account=host)
-                _alert(title="Meeting API Key", message="Saved to your Keychain.")
-            elif saved:
-                keychain.delete_key(account=host)
-                _alert(title="Meeting API Key", message="Removed from your Keychain.")
-        except (keychain.KeychainError, ValueError) as exc:
-            _alert(title="Meeting API Key", message=f"Not saved: {exc}")
 
     def _on_toggle_raw_mode(self, item) -> None:
         self._raw_mode = not self._raw_mode
@@ -554,8 +392,7 @@ class DictateApp(rumps.App):
         sounds.play("start")
         self._refresh_icon()
         print("[dictate] recording started")
-        # Muting the Mac mid-meeting would silence the other people.
-        if self._muter is not None and not self._meeting_active():
+        if self._muter is not None:
             self._muter.mute_async()
         # Both models are freed when idle; reload them while the user talks.
         transcriber.preload(self._model)
