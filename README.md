@@ -38,11 +38,11 @@ flowchart LR
   raw --> paste
 ```
 
-1. **Record.** A small Swift helper captures the mic and writes audio to disk while you talk. If anything crashes, the recording is transcribed on the next launch, so a dictation can't be lost.
+1. **Record.** A small Swift helper captures the mic and writes audio to disk while you talk. If the app crashes or quits mid-dictation, recordings from the last 24 hours are transcribed on the next launch.
 2. **Transcribe.** Whisper `large-v3-turbo` runs on the Mac's GPU through Apple's [MLX](https://github.com/ml-explore/mlx).
 3. **Clean up.** A 3B-parameter local model removes filler words and fixes punctuation, at temperature 0, with a prompt that forbids rewording.
-4. **Check.** Small models sometimes over-edit, so the result is thrown away and the raw transcript is used if it changes length too much, drops a clause, changes a number, or starts answering instead of transcribing. You might get unpolished text, but never wrong or missing text.
-5. **Format and paste.** Spoken lists become lists, long dictations become paragraphs, and emails get a greeting and sign-off. Then it pastes with Cmd+V and puts back whatever was on your clipboard, images and files included.
+4. **Check.** Small models sometimes over-edit, so the result is thrown away and the raw transcript is used if it changes length too much, drops a clause, changes a number, or starts answering instead of transcribing. The worst case is unpolished text: the cleanup step can't drop or change what Whisper heard.
+5. **Format and paste.** Spoken lists become lists, long dictations become paragraphs, and in an email the greeting and sign-off you spoke go on their own lines. Then it pastes with Cmd+V and puts back whatever was on your clipboard, images and files included.
 
 Every stage is timed, and **Latency Stats** in the menu shows p50/p95 for each one on your own dictations.
 
